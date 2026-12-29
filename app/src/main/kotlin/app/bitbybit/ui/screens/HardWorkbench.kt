@@ -197,6 +197,7 @@ class HardWorkbenchViewModel(private val level: HardLevel) : ViewModel() {
         chooseTargetPin = { pin -> edit { Editor.chooseTargetPin(it, pin) } },
         cancelWire = { edit(Editor::cancelWire) },
         unwire = { edit(Editor::unwireFocused) },
+        rotate = { edit(Editor::rotateFocused) },
         remove = { edit(Editor::removeFocused) },
         donePlacing = { edit { Editor.pickTool(it, null) } },
     )

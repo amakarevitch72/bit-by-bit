@@ -1,5 +1,35 @@
 package app.bitbybit.ui.circuit
 
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import kotlin.math.sin
+import kotlin.math.cos
+import kotlin.math.PI
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -60,24 +90,36 @@ import app.bitbybit.ui.theme.Bb
 import app.bitbybit.ui.theme.BbFonts
 import app.bitbybit.ui.theme.BbType
 
-// The board as a live circuit board (design/HardBoardConcept.dc.html): dark PCB with pad dots, gold solder pads,
-// right-angle copper traces, current shown as moving dashes on lit traces, an amber always-live IN (+5V) terminal.
+// The design board in 3D (design/Board3D.dc.html): a dark PCB leaning back on a thick edge, with the circuit printed on it
+// as right-angle copper traces (lit ones glow green with moving current, IN's are amber), gold solder pads, and parts drawn
+// as solid parts seen from above at the board's angle. A transistor is a black part with its NPN symbol on top; its pins sit
+// where the symbol's leads point (B left, C top, E bottom) and turn with it when it is rotated.
 
 private object Pcb {
     val Board = Color(0xFF0B1210)
     val Edge = Color(0xFF1E2B24)
+    val Wall = Color(0xFF16201B)
+    val WallDark = Color(0xFF070C0A)
     val Dot = Color(0xFF1C2A23)
     val Copper = Color(0xFF2F3A33)
+    val Lit = Color(0xFF2FA35A)
     val Gold = Color(0xFFC9A44C)
     val GoldEdge = Color(0xFF7A5F22)
     val Silk = Color(0xFF7E9A88)
     val FlowGreen = Color(0xFFC8F7D9)
     val FlowAmber = Color(0xFFFFE2A3)
+    val Lead = Color(0xFFC5CCD6)
 }
 
 private val GAP = 6.dp
 private val PAD = 8.dp
 private val STUB = 12.dp
+
+/** How far the board leans back, in degrees (around its bottom edge). */
+private const val BOARD_TILT = 30f
+
+/** The share of the board's height that the tilt leaves empty above it (trimmed from its layout). */
+private const val TILT_GAP = 0.2f
 
 /** Where a pin sits on its cell, and which way its trace leaves. */
 private enum class Side { LEFT, RIGHT, TOP, BOTTOM }
@@ -85,23 +127,57 @@ private enum class Side { LEFT, RIGHT, TOP, BOTTOM }
 private data class PinSpot(val x: Float, val y: Float, val side: Side)
 
 /**
+ * A transistor's pins in its own frame, in units where its square footprint runs from -34 to 34 (see [drawTransistor]):
+ * B at the middle of the left edge, C and E where the symbol's collector and emitter leads leave the body.
+ * Each is (x, y, direction x, direction y).
+ */
+private val TRANSISTOR_PINS = mapOf(
+    "B" to floatArrayOf(-34f, 0f, -1f, 0f),
+    "C" to floatArrayOf(8f, -34f, 0f, -1f),
+    "E" to floatArrayOf(8f, 34f, 0f, 1f),
+)
+
+/** Turns (x, y) clockwise by [rotation] degrees (0, 90, 180 or 270), y pointing down. */
+private fun turn(x: Float, y: Float, rotation: Int): Pair<Float, Float> = when (rotation) {
+    90 -> -y to x
+    180 -> -x to -y
+    270 -> y to -x
+    else -> x to y
+}
+
+private fun sideOf(dx: Float, dy: Float) = when {
+    dx < 0 -> Side.LEFT
+    dx > 0 -> Side.RIGHT
+    dy < 0 -> Side.TOP
+    else -> Side.BOTTOM
+}
+
+/**
  * Pin positions inside a cell of size [w]×[h] (relative to the cell's top-left).
- * A transistor follows its symbol: base B on the left, collector C on top, emitter E at the bottom.
+ * A transistor follows its symbol (B left, C top, E bottom) and turns with [rotation]; it is drawn in the largest
+ * square that fits the cell, so its pins sit on that square's edges.
  * Everything else: inputs on the left, outputs on the right, spread evenly.
  */
-private fun pinSpot(kind: PartKind, output: Boolean, pin: Int, w: Float, h: Float): PinSpot = when {
-    kind == PartKind.TRANSISTOR && !output && pin == 0 -> PinSpot(0f, h / 2, Side.LEFT)
-    kind == PartKind.TRANSISTOR && !output && pin == 1 -> PinSpot(w / 2, 0f, Side.TOP)
-    kind == PartKind.TRANSISTOR && output -> PinSpot(w / 2, h, Side.BOTTOM)
-    output -> PinSpot(w, h * (pin + 1) / (kind.outputs.size + 1), Side.RIGHT)
-    else -> PinSpot(0f, h * (pin + 1) / (kind.inputs.size + 1), Side.LEFT)
+private fun pinSpot(kind: PartKind, output: Boolean, pin: Int, w: Float, h: Float, rotation: Int = 0): PinSpot {
+    if (kind == PartKind.TRANSISTOR) {
+        val p = TRANSISTOR_PINS.getValue(if (output) "E" else if (pin == 0) "B" else "C")
+        val unit = minOf(w, h) / 68f
+        val (x, y) = turn(p[0], p[1], rotation)
+        val (dx, dy) = turn(p[2], p[3], rotation)
+        return PinSpot(w / 2 + x * unit, h / 2 + y * unit, sideOf(dx, dy))
+    }
+    return if (output) PinSpot(w, h * (pin + 1) / (kind.outputs.size + 1), Side.RIGHT)
+    else PinSpot(0f, h * (pin + 1) / (kind.inputs.size + 1), Side.LEFT)
 }
 
 private fun Side.dx() = when (this) { Side.LEFT -> -1f; Side.RIGHT -> 1f; else -> 0f }
 private fun Side.dy() = when (this) { Side.TOP -> -1f; Side.BOTTOM -> 1f; else -> 0f }
 private fun Side.vertical() = this == Side.TOP || this == Side.BOTTOM
 
-/** A right-angle trace from pin a to pin b: a short stub out of each pad, then at most two bends between them. */
+/**
+ * A right-angle trace from pin a to pin b: a short stub out of each pad, then at most two bends between them.
+ * Points on a straight line through their neighbours are dropped, so a trace never runs back over itself.
+ */
 private fun trace(a: Offset, sa: Side, b: Offset, sb: Side, stub: Float): Path {
     val a1 = Offset(a.x + sa.dx() * stub, a.y + sa.dy() * stub)
     val b1 = Offset(b.x + sb.dx() * stub, b.y + sb.dy() * stub)
@@ -111,11 +187,18 @@ private fun trace(a: Offset, sa: Side, b: Offset, sb: Side, stub: Float): Path {
         sa.vertical() -> listOf(Offset(a1.x, b1.y))
         else -> listOf(Offset(b1.x, a1.y))
     }
-    return Path().apply {
-        moveTo(a.x, a.y); lineTo(a1.x, a1.y)
-        mid.forEach { lineTo(it.x, it.y) }
-        lineTo(b1.x, b1.y); lineTo(b.x, b.y)
+    val clean = mutableListOf<Offset>()
+    fun same(p: Float, q: Float) = kotlin.math.abs(p - q) < 0.5f
+    for (p in listOf(a, a1) + mid + listOf(b1, b)) {
+        val last = clean.lastOrNull()
+        if (last != null && same(last.x, p.x) && same(last.y, p.y)) continue
+        if (clean.size >= 2) {
+            val u = clean[clean.size - 2]; val v = clean.last()
+            if ((same(u.x, v.x) && same(v.x, p.x)) || (same(u.y, v.y) && same(v.y, p.y))) clean.removeAt(clean.size - 1)
+        }
+        clean += p
     }
+    return Path().apply { moveTo(clean[0].x, clean[0].y); clean.drop(1).forEach { lineTo(it.x, it.y) } }
 }
 
 /** The board: PCB, traces, parts and pads. Tapping a cell calls [onTap]; what happens depends on the tool. */
@@ -132,9 +215,21 @@ fun CircuitBoard(
     val flow by rememberInfiniteTransition(label = "current").animateFloat(
         0f, 1f, infiniteRepeatable(tween(800, easing = LinearEasing), RepeatMode.Restart), label = "flow",
     )
+    // Leaning back makes the board's top edge drop; give that empty strip back to the screen so the board sits under the tools.
+    Column(
+        Modifier.layout { m, c ->
+            val p = m.measure(c)
+            val cut = (p.height * TILT_GAP).toInt()
+            layout(p.width, p.height - cut) { p.place(0, -cut) }
+        }.then(modifier.fillMaxWidth()),
+    ) {
+    Box(Modifier.weight(1f).fillMaxWidth()) {
     BoxWithConstraints(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Pcb.Board)
-            .border(1.dp, Pcb.Edge, RoundedCornerShape(18.dp)),
+        Modifier.fillMaxSize()
+            // Lean the board back in 3D around its bottom edge. Touch is handled by the flat layer below (see BoardTouch).
+            .graphicsLayer { rotationX = BOARD_TILT; cameraDistance = CAMERA * density; transformOrigin = TransformOrigin(0.5f, 1f) }
+            .clip(RoundedCornerShape(18.dp)).background(Pcb.Board)
+            .border(1.5.dp, Pcb.Edge, RoundedCornerShape(18.dp)),
     ) {
         val cols = s.cols; val rows = s.rows
         val cellW: Dp = (maxWidth - PAD * 2 - GAP * (cols - 1)) / cols
@@ -146,7 +241,8 @@ fun CircuitBoard(
         val density = LocalDensity.current
 
         fun pinAt(cell: Int, kind: PartKind, output: Boolean, pin: Int): Pair<Offset, Side> = with(density) {
-            val spot = pinSpot(kind, output, pin, cellW.toPx(), cellH.toPx())
+            val rotation = s.placed[cell]?.rotation ?: 0
+            val spot = pinSpot(kind, output, pin, cellW.toPx(), cellH.toPx(), rotation)
             Offset(x(cell % cols).toPx() + spot.x, y(cell / cols).toPx() + spot.y) to spot.side
         }
 
@@ -180,18 +276,6 @@ fun CircuitBoard(
             }
         }
 
-        // Drop target: turn a position on the board into the nearest cell (gaps snap to the closest cell).
-        if (drag != null) {
-            val padPx = with(density) { PAD.toPx() }; val gapPx = with(density) { GAP.toPx() }
-            val cwPx = with(density) { cellW.toPx() }; val chPx = with(density) { cellH.toPx() }
-            Box(
-                Modifier.fillMaxSize().dropTarget(drag) { p ->
-                    val c = ((p.x - padPx + gapPx / 2) / (cwPx + gapPx)).toInt()
-                    val r = ((p.y - padPx + gapPx / 2) / (chPx + gapPx)).toInt()
-                    if (p.x < 0 || p.y < 0 || c !in 0 until cols || r !in 0 until rows) null else r * cols + c
-                },
-            )
-        }
         val hover = drag?.hoverCell
 
         // 2 · Cells: invisible until they matter (drop target, selection, wire target)
@@ -224,14 +308,11 @@ fun CircuitBoard(
                             else -> Modifier
                         },
                     )
-                    // Long-press any part and drag it to move it (fixed parts too). Dropping off the board removes it, unless it is fixed.
-                    .then(
-                        if (drag != null && part != null) Modifier.dragSource(
-                            drag, payload = { DragPayload.Existing(i, item?.symbol ?: part.label, fixed = part.fixed) }, onDrop = onDrop,
-                        ) else Modifier,
-                    )
-                    .clickable(enabled = part != null || s.tool != null || pending != null, role = Role.Button) { onTap(i) }
-                    .semantics { contentDescription = cellDescription(s, i, part, item) },
+                    // No touch handling here: the flat touch layer maps taps through the tilt. TalkBack still gets a click action.
+                    .semantics {
+                        contentDescription = cellDescription(s, i, part, item)
+                        if (part != null || s.tool != null || pending != null) onClick { onTap(i); true }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 if (part != null && item != null) PartFace(part, item, i, sim)
@@ -255,21 +336,130 @@ fun CircuitBoard(
             }
         }
     }
+    BoardTouch(s, byId, onTap, drag, onDrop)
+    }
+    // The board's thick front edge
+    Box(
+        Modifier.padding(horizontal = 6.dp).fillMaxWidth().height(14.dp)
+            .clip(RoundedCornerShape(bottomStart = 10.dp, bottomEnd = 10.dp))
+            .background(Brush.verticalGradient(listOf(Pcb.Wall, Pcb.WallDark))),
+    )
+    }
 }
 
+
+/** Camera distance for the board's tilt, as passed to graphicsLayer (× density). */
+private const val CAMERA = 9f
+
+/** Android places a layer's 3D camera in 1/72-inch units, so the drawn camera sits CAMERA × density × 72 px away. */
+private const val CAMERA_PX_PER_UNIT = 72f
+
+/**
+ * Turns a point on the flat (untilted) board area into the board's own coordinates, undoing the tilt and perspective exactly
+ * as the board is drawn: rotation [BOARD_TILT] around the bottom edge, with the camera centred on that edge.
+ * Returns null outside the board. Compose's own hit testing does not match the drawn perspective, so the board does its own.
+ */
+internal fun untilt(p: Offset, w: Float, h: Float, density: Float): Offset? {
+    val a = BOARD_TILT * PI / 180
+    val cos = cos(a).toFloat(); val sin = sin(a).toFloat()
+    val d = CAMERA * density * CAMERA_PX_PER_UNIT
+    val dy = p.y - h
+    val den = cos * d + dy * sin
+    if (den <= 0f) return null
+    val yl = dy * d / den                 // distance from the bottom edge along the board (negative = farther away)
+    val k = d / (d - yl * sin)            // how much perspective shrank that row
+    val x = w / 2 + (p.x - w / 2) / k
+    val y = h + yl
+    return if (x < 0 || y < 0 || x > w || y > h) null else Offset(x, y)
+}
+
+/**
+ * The board's touch layer: flat, on top of the tilted board. Taps and long-press drags are turned into cells through
+ * [untilt], and the drop target for drag and drop uses the same mapping, so everything lands on the cell you see.
+ */
+@Composable
+private fun BoardTouch(
+    s: EditorState,
+    byId: Map<String, PaletteItem>,
+    onTap: (Int) -> Unit,
+    drag: DragState?,
+    onDrop: (DragPayload, Int?) -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
+    val state = rememberUpdatedState(s)
+    val tap = rememberUpdatedState(onTap)
+    val drop = rememberUpdatedState(onDrop)
+    val density = LocalDensity.current
+    var origin by remember { mutableStateOf(Offset.Zero) }
+
+    fun cellAt(local: Offset, size: IntSize): Int? {
+        val b = untilt(local, size.width.toFloat(), size.height.toFloat(), density.density) ?: return null
+        val st = state.value
+        val pad = with(density) { PAD.toPx() }; val gap = with(density) { GAP.toPx() }
+        val cw = (size.width - pad * 2 - gap * (st.cols - 1)) / st.cols
+        val ch = (size.height - pad * 2 - gap * (st.rows - 1)) / st.rows
+        val c = ((b.x - pad + gap / 2) / (cw + gap)).toInt()
+        val r = ((b.y - pad + gap / 2) / (ch + gap)).toInt()
+        return if (b.x < pad - gap || b.y < pad - gap || c !in 0 until st.cols || r !in 0 until st.rows) null else r * st.cols + c
+    }
+
+    Box(
+        Modifier.fillMaxSize()
+            .onGloballyPositioned { c ->
+                origin = c.positionInRoot()
+                val size = c.size
+                if (drag != null) drag.board = BoardGeometry(c.boundsInRoot()) { root -> cellAt(root - c.positionInRoot(), size) }
+            }
+            .pointerInput(Unit) {
+                detectTapGestures { p ->
+                    val cell = cellAt(p, size) ?: return@detectTapGestures
+                    val st = state.value
+                    if (cell in st.placed || st.tool != null || st.pending != null) tap.value(cell)
+                }
+            }
+            .then(
+                // Press any part and drag it to move it: every part, fixed ones too (switches, IN, LEDs). No long press needed.
+                // A drag that starts on an empty spot is left alone, so it still scrolls the screen. Dropping a part off the
+                // board removes it, unless it is fixed.
+                if (drag == null) Modifier else Modifier.pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val cell = cellAt(down.position, size) ?: return@awaitEachGesture
+                        val part = state.value.placed[cell] ?: return@awaitEachGesture
+                        // Wait until the finger really moves; a plain tap stays a tap (select, flip a switch).
+                        val moved = awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() } ?: return@awaitEachGesture
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        drag.start(DragPayload.Existing(cell, byId[part.id]?.symbol ?: part.label, fixed = part.fixed), origin + moved.position)
+                        val ended = drag(moved.id) { change ->
+                            // Read the movement before consuming it: a consumed change reports no movement.
+                            val delta = change.positionChange()
+                            change.consume()
+                            drag.moveBy(delta)
+                        }
+                        if (ended) drag.finish()?.let { (p, c) -> drop.value(p, c) } else drag.cancel()
+                    }
+                },
+            ),
+    )
+}
 @Composable
 private fun PartFace(part: PlacedPart, item: PaletteItem, cell: Int, sim: Circuit.Result?) {
+    if (part.id == "TRANSISTOR") {
+        // The transistor fills its cell so its leads reach the pins (see pinSpot); its name is printed on its front edge.
+        Transistor3D(
+            label = part.label, rotation = part.rotation,
+            base = sim?.input(cell, 0) == true, collector = sim?.input(cell, 1) == true, emitter = sim?.output(cell, 0) == true,
+        )
+        return
+    }
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         when (part.id) {
             "SWITCH" -> SlideSwitch(part.switchOn)
             "POWER" -> PowerTerminal()
             "LED" -> Led(sim?.input(cell, 0) == true)
-            "TRANSISTOR" -> TransistorSymbol(
-                base = sim?.input(cell, 0) == true, collector = sim?.input(cell, 1) == true, emitter = sim?.output(cell, 0) == true,
-            )
             else -> ChipGlyph(item.symbol, lit = part.kind != null, Modifier.padding(horizontal = 4.dp), compact = true)
         }
-        if (part.id != "TRANSISTOR" && part.id != "POWER") {
+        if (part.id != "POWER") {
             Text(
                 part.label, fontFamily = BbFonts.Mono, fontSize = 10.sp, maxLines = 1,
                 color = if (part.fixed) Bb.Text else Pcb.Silk, fontWeight = if (part.fixed) FontWeight.Bold else FontWeight.Normal,
@@ -278,77 +468,115 @@ private fun PartFace(part: PlacedPart, item: PaletteItem, cell: Int, sim: Circui
     }
 }
 
-/** A slide toggle: knob up and green = 1. */
+/** How tall parts stand off the board: the top is drawn this much higher, with a darker side below it. */
+private val LIFT = 5.dp
+
+/** A 3D slide switch seen from above: a dark base with a side, and a knob that slides (back and green = 1). */
 @Composable
 private fun SlideSwitch(on: Boolean) {
-    Box(
-        Modifier.size(24.dp, 38.dp).clip(RoundedCornerShape(7.dp)).background(Bb.SurfaceSunken)
-            .border(1.5.dp, if (on) Bb.High else Bb.Low, RoundedCornerShape(7.dp)),
-    ) {
-        Box(
-            Modifier.padding(3.dp).offset(y = if (on) 0.dp else 15.dp).size(15.dp, 17.dp)
-                .clip(RoundedCornerShape(4.dp)).background(if (on) Bb.High else Bb.PinOutline),
+    Canvas(Modifier.size(28.dp, 44.dp)) {
+        val lift = LIFT.toPx(); val r = CornerRadius(6.dp.toPx())
+        val w = size.width; val h = size.height - lift
+        drawRoundRect(Color(0x66000000), Offset(3.dp.toPx(), lift + 3.dp.toPx()), Size(w - 2.dp.toPx(), h), r)       // shadow
+        drawRoundRect(Color(0xFF12161C), Offset(0f, lift), Size(w, h), r)                                             // side
+        drawRoundRect(Color(0xFF20262F), Offset.Zero, Size(w, h), r)                                                  // top
+        drawRoundRect(Color(0xFF3A4352), Offset.Zero, Size(w, h), r, style = Stroke(1.dp.toPx()))
+        val kw = w - 8.dp.toPx(); val kh = h * 0.42f
+        val ky = if (on) 4.dp.toPx() else h - kh - 4.dp.toPx() - 3.dp.toPx()
+        drawRoundRect(if (on) Color(0xFF25A04B) else Color(0xFF3A4352), Offset(4.dp.toPx(), ky + 3.dp.toPx()), Size(kw, kh), CornerRadius(4.dp.toPx()))
+        drawRoundRect(
+            Brush.linearGradient(if (on) listOf(Color(0xFF7CF29A), Color(0xFF3FCF6A)) else listOf(Color(0xFF8A94A3), Color(0xFF5B6575))),
+            Offset(4.dp.toPx(), ky), Size(kw, kh), CornerRadius(4.dp.toPx()),
         )
     }
 }
 
-/** The permanent power input: an amber terminal block, always live. */
+/** The permanent power input: an amber screw terminal with a side, always live. */
 @Composable
 private fun PowerTerminal() {
     Column(
-        Modifier.clip(RoundedCornerShape(7.dp)).background(Bb.AccentBg).border(1.5.dp, Bb.Accent, RoundedCornerShape(7.dp))
+        Modifier.background(Color(0xFFB9821F), RoundedCornerShape(7.dp)).padding(bottom = LIFT)
+            .background(Brush.linearGradient(listOf(Color(0xFFFFD27A), Bb.Accent)), RoundedCornerShape(7.dp))
             .padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text("IN", fontFamily = BbFonts.Mono, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Bb.Accent)
-        Text("+5V", fontFamily = BbFonts.Mono, fontSize = 10.sp, color = Bb.TextSecondary)
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            repeat(2) {
+                Box(Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(Brush.radialGradient(listOf(Color(0xFFE8ECF2), Color(0xFF8A94A3)))))
+            }
+        }
+        Text("IN +5V", fontFamily = BbFonts.Mono, fontWeight = FontWeight.Bold, fontSize = 10.sp, color = Bb.OnAccent)
     }
 }
 
+/** A round 5 mm LED seen from above at the board's angle: a rim, then the lens on top; it glows green when lit. */
 @Composable
 private fun Led(lit: Boolean) {
-    Canvas(Modifier.size(34.dp)) {
-        val c = Offset(size.width / 2, size.height / 2)
-        if (lit) drawCircle(Bb.High.copy(alpha = 0.28f), size.minDimension / 2, c)
-        drawCircle(if (lit) Bb.High else Color(0xFF1B2420), 11.dp.toPx(), c)
-        drawCircle(Bb.PinOutline, 11.dp.toPx(), c, style = Stroke(2.dp.toPx()))
-        drawCircle(Color.White.copy(alpha = if (lit) 0.7f else 0.15f), 3.dp.toPx(), Offset(c.x - 4.dp.toPx(), c.y - 4.dp.toPx()))
+    Canvas(Modifier.size(38.dp)) {
+        val c = Offset(size.width / 2, size.height / 2 + 2.dp.toPx())
+        val lift = LIFT.toPx()
+        if (lit) drawCircle(Brush.radialGradient(listOf(Bb.High.copy(alpha = 0.45f), Color.Transparent), c, size.minDimension / 2), size.minDimension / 2, c)
+        drawCircle(Color(0x66000000), 13.dp.toPx(), c + Offset(2.dp.toPx(), 3.dp.toPx()))                            // shadow
+        drawCircle(if (lit) Color(0xFF1F7A43) else Color(0xFF3A4352), 13.dp.toPx(), c)                               // rim
+        val top = c - Offset(0f, lift)
+        drawCircle(if (lit) Color(0xFF25A04B) else Color(0xFF141C17), 10.dp.toPx(), c - Offset(0f, lift / 2))      // lens side
+        drawCircle(
+            Brush.radialGradient(
+                if (lit) listOf(Color(0xFFF0FFF4), Bb.High, Color(0xFF25A04B)) else listOf(Color(0xFF6B7A70), Color(0xFF2A3B31), Color(0xFF18221C)),
+                top - Offset(3.dp.toPx(), 3.dp.toPx()), 13.dp.toPx(),
+            ),
+            10.dp.toPx(), top,
+        )
+        drawCircle(Color.White.copy(alpha = if (lit) 0.85f else 0.3f), 2.5.dp.toPx(), top - Offset(3.5.dp.toPx(), 3.5.dp.toPx()))
     }
 }
 
 /**
- * NPN symbol filling the cell: circle, base bar, base lead to the left pad, collector to the top pad,
- * emitter (with arrow) to the bottom pad. Each lead is green when it carries a 1.
+ * A transistor seen from above at the board's angle: a low black part with its NPN symbol printed on top and silver leads
+ * out of three sides. B, C and E leave where the symbol's leads point (B left, C top, E bottom) and turn with [rotation];
+ * the part's side stays at the front, because that is where the board shows thickness. Each lead lights up with a 1.
  */
 @Composable
-private fun TransistorSymbol(base: Boolean, collector: Boolean, emitter: Boolean) {
-    Canvas(Modifier.fillMaxSize()) { drawTransistor(base, collector, emitter) }
-}
-
-private fun DrawScope.drawTransistor(base: Boolean, collector: Boolean, emitter: Boolean) {
-    val w = size.width; val h = size.height
-    val c = Offset(w / 2, h / 2)
-    val r = minOf(w, h) * 0.32f
-    val bar = c.x - r * 0.42f
-    val col = { on: Boolean -> if (on) Bb.High else Pcb.Copper }
-    val sw = 2.5.dp.toPx()
-    drawCircle(Bb.Surface, r, c)
-    drawCircle(Color(0xFF7D8796), r, c, style = Stroke(2.dp.toPx()))
-    drawLine(col(base), Offset(0f, c.y), Offset(bar, c.y), sw)                        // base lead
-    drawLine(Bb.Text, Offset(bar, c.y - r * 0.55f), Offset(bar, c.y + r * 0.55f), 3.dp.toPx()) // base bar
-    val cJoin = Offset(c.x, c.y - r * 0.62f)
-    drawLine(col(collector), Offset(bar, c.y - r * 0.25f), cJoin, sw)                // collector
-    drawLine(col(collector), cJoin, Offset(c.x, 0f), sw)
-    val eJoin = Offset(c.x, c.y + r * 0.62f)
-    drawLine(col(emitter), Offset(bar, c.y + r * 0.25f), eJoin, sw)                  // emitter
-    drawLine(col(emitter), eJoin, Offset(c.x, h), sw)
-    val arrow = Path().apply {                                                         // NPN arrow, pointing out
-        moveTo(eJoin.x, eJoin.y)
-        lineTo(eJoin.x - r * 0.38f, eJoin.y - r * 0.04f)
-        lineTo(eJoin.x - r * 0.18f, eJoin.y - r * 0.34f)
-        close()
+private fun Transistor3D(label: String, rotation: Int, base: Boolean, collector: Boolean, emitter: Boolean) {
+    val measurer = rememberTextMeasurer()
+    Canvas(Modifier.fillMaxSize()) {
+        val m = minOf(size.width, size.height)
+        val u = m / 68f                                  // footprint runs from -34 to 34 units, like TRANSISTOR_PINS
+        val c = Offset(size.width / 2, size.height / 2)
+        val lift = LIFT.toPx()
+        fun p(x: Float, y: Float) = Offset(c.x + x * u, c.y + y * u)
+        val lit = { on: Boolean -> if (on) Bb.High else Pcb.Lead }
+        // silver leads on the board, turned with the part
+        rotate(rotation.toFloat(), c) {
+            drawLine(lit(base), p(-34f, 0f), p(-24f, 0f), 4.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(lit(collector), p(8f, -34f), p(8f, -24f), 4.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(lit(emitter), p(8f, 34f), p(8f, 24f), 4.dp.toPx(), cap = StrokeCap.Round)
+        }
+        // body: shadow, side (front), top
+        val half = 26f * u
+        val r = CornerRadius(6.dp.toPx())
+        drawRoundRect(Color(0x77000000), Offset(c.x - half + 3.dp.toPx(), c.y - half + 4.dp.toPx()), Size(half * 2, half * 2), r)
+        drawRoundRect(Brush.verticalGradient(listOf(Color(0xFF2A2F39), Color(0xFF111419))), Offset(c.x - half, c.y - half), Size(half * 2, half * 2), r)
+        val top = Offset(c.x - half, c.y - half - lift)
+        drawRoundRect(Brush.linearGradient(listOf(Color(0xFF4A5262), Color(0xFF2B303A)), top, top + Offset(half * 2, half * 2)), top, Size(half * 2, half * 2), r)
+        drawRoundRect(Color(0xFF6B7484), top, Size(half * 2, half * 2), r, style = Stroke(1.dp.toPx()))
+        // the NPN symbol printed on top, turned with the part
+        val tc = Offset(c.x, c.y - lift)
+        fun q(x: Float, y: Float) = Offset(tc.x + x * u, tc.y + y * u)
+        val sw = 1.8.dp.toPx()
+        rotate(rotation.toFloat(), tc) {
+            drawCircle(Color(0xFFC5CCD6), 12f * u, tc, style = Stroke(1.2.dp.toPx()))
+            drawLine(lit(base), q(-26f, 0f), q(-6f, 0f), sw)
+            drawLine(Color(0xFFE8ECF2), q(-6f, -8.5f), q(-6f, 8.5f), 2.4.dp.toPx())
+            drawLine(lit(collector), q(-6f, -4f), q(8f, -12f), sw); drawLine(lit(collector), q(8f, -12f), q(8f, -26f), sw)
+            drawLine(lit(emitter), q(-6f, 4f), q(8f, 12f), sw); drawLine(lit(emitter), q(8f, 12f), q(8f, 26f), sw)
+            drawPath(Path().apply { moveTo(q(8f, 12f).x, q(8f, 12f).y); lineTo(q(2.2f, 11.7f).x, q(2.2f, 11.7f).y); lineTo(q(4.8f, 7.2f).x, q(4.8f, 7.2f).y); close() }, lit(emitter))
+        }
+        // the part's name on its front edge
+        val name = measurer.measure(label, TextStyle(color = Color(0xFF8A94A3), fontFamily = BbFonts.Mono, fontWeight = FontWeight.Bold, fontSize = 8.sp))
+        drawText(name, topLeft = Offset(c.x - name.size.width / 2f, c.y + half - name.size.height - 1.dp.toPx()))
     }
-    drawPath(arrow, col(emitter))
 }
 
 private fun cellDescription(s: EditorState, i: Int, part: PlacedPart?, item: PaletteItem?): String {
@@ -423,6 +651,7 @@ fun EditorActionBar(s: EditorState, actions: EditorActions, emptyHint: String, i
                             SmallAction(if (outs.size == 1) "Start wire" else "Wire from $name", accent = true) { actions.startWire(pin) }
                         }
                     }
+                    if (focused.id == "TRANSISTOR") SmallAction("Rotate 90°", onClick = actions.rotate)
                     if (s.wires.any { it.fromPart == s.focused || it.toPart == s.focused }) SmallAction("Unwire", onClick = actions.unwire)
                     if (!focused.fixed) SmallAction("Remove", danger = true, onClick = actions.remove)
                 }

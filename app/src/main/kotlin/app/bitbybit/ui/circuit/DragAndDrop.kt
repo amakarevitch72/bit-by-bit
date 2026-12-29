@@ -103,11 +103,6 @@ fun Modifier.dragSource(drag: DragState, payload: () -> DragPayload?, onDrop: (D
         }
 }
 
-/** Records the board's position and cell grid in [drag], so drops land on the right cell. */
-fun Modifier.dropTarget(drag: DragState, cellAtLocal: (Offset) -> Int?): Modifier = onGloballyPositioned { c ->
-    val bounds = c.boundsInRoot()
-    drag.board = BoardGeometry(bounds) { root -> if (bounds.contains(root)) cellAtLocal(root - bounds.topLeft) else null }
-}
 
 /**
  * The part following your finger. Put it last in the screen's root Box so it draws over everything.

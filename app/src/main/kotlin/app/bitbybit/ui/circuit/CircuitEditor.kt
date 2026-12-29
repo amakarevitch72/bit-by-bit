@@ -9,7 +9,8 @@ import app.bitbybit.sim.PartKind
 // State + pure edit functions live here (unit-tested in app/src/test); the board UI is in CircuitBoard.kt.
 
 /** A part on the board. [label] is its short name (SW1, Q2, AND1…). [fixed] parts can't be removed (Hard mode terminals). */
-data class PlacedPart(val id: String, val label: String, val switchOn: Boolean = false, val fixed: Boolean = false) {
+/** A part on the board. [rotation] (0, 90, 180, 270 degrees clockwise) turns a transistor with its pins; the circuit is unchanged. */
+data class PlacedPart(val id: String, val label: String, val switchOn: Boolean = false, val fixed: Boolean = false, val rotation: Int = 0) {
     val kind: PartKind? get() = PartKind.forId(id)
 }
 
@@ -198,6 +199,15 @@ object Editor {
         return s.copy(wires = s.wires.filterNot { it.fromPart == c || it.toPart == c }, message = null)
     }
 
+    /** Turns the selected transistor 90° clockwise. Its pins turn with it; wires stay connected and are re-routed. */
+    fun rotateFocused(s: EditorState): EditorState {
+        val c = s.focused ?: return s
+        val p = s.placed[c] ?: return s
+        if (p.id != "TRANSISTOR") return s.copy(message = "Only transistors can be rotated.")
+        val r = (p.rotation + 90) % 360
+        return s.copy(placed = s.placed + (c to p.copy(rotation = r)), message = "${p.label} turned to $r°.")
+    }
+
     fun removeFocused(s: EditorState): EditorState {
         val c = s.focused ?: return s
         if (s.placed[c]?.fixed == true) return s.copy(message = "${s.placed[c]?.label} is part of this level and can't be removed.")
@@ -239,4 +249,5 @@ class EditorActions(
     val unwire: () -> Unit,
     val remove: () -> Unit,
     val donePlacing: () -> Unit,
+    val rotate: () -> Unit = {},
 )

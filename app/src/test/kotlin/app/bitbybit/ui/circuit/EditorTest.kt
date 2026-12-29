@@ -97,6 +97,30 @@ class EditorTest {
         assertTrue(moved.sim!!.input(12, 1))                                     // still powered after the move
     }
 
+    @Test fun rotatingATransistorTurnsItAndKeepsItsWires() {
+        var s = Editor.placeAt(start, 7, "TRANSISTOR").mode(BoardTool.WIRE)
+        s = s.tap(2).tap(7); s = Editor.simulate(Editor.chooseTargetPin(s, 1))   // IN → Q1.C
+        s = s.mode(BoardTool.PLACE).tap(7)                                       // select Q1
+        assertEquals(0, s.placed[7]?.rotation)
+        repeat(3) { s = Editor.rotateFocused(s) }
+        assertEquals(270, s.placed[7]?.rotation)
+        s = Editor.simulate(Editor.rotateFocused(s))
+        assertEquals(0, s.placed[7]?.rotation)                                   // a full turn
+        assertEquals(listOf(CircuitWire(2, 0, 7, 1)), s.wires)                   // wiring untouched
+        assertTrue(s.sim!!.input(7, 1))
+        // turning survives a move
+        s = Editor.rotateFocused(s)
+        val moved = Editor.move(s, 7, 12)
+        assertEquals(90, moved.placed[12]?.rotation)
+    }
+
+    @Test fun onlyTransistorsRotate() {
+        val s = start.mode(BoardTool.PLACE).tap(14)                              // select the LED
+        val r = Editor.rotateFocused(s)
+        assertEquals(0, r.placed[14]?.rotation)
+        assertEquals("Only transistors can be rotated.", r.message)
+    }
+
     @Test fun fixedPartsCanBeMovedButTakenCellsAreRefused() {
         val s = Editor.placeAt(start, 7, "TRANSISTOR")
         val moved = Editor.move(s, 2, 8)                                    // IN from C1 to D2

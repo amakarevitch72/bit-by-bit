@@ -35,6 +35,7 @@ Live canvas (owner only): https://claude.ai/artifact/U8FtXyf25n2eJCpLmKPARn
 | Chip toolbox | `design/Toolbox.dc.html` | — |
 | Proposal, not built: level map as a dark 3D circuit board | `design/JourneyMap3D.dc.html` | — |
 | Proposal, not built: level map, bright 3D game style | `design/JourneyMapBright.dc.html` | — |
+| 3D design board (dark), built in Hard mode / Sandbox; free dragging between cells is not built | `design/Board3D.dc.html` | 1 |
 | Half adder workbench | `design/HalfAdder.dc.html` | 6 |
 | Full adder workbench | `design/FullAdder.dc.html` | 7 |
 | 4-bit adder workbench | `design/Adder4.dc.html` | 8 |
@@ -128,19 +129,30 @@ Android SDK and is gitignored.
     PROBE reads every pin ("Q1 · B 1 · C 1 · E 1") and still flips switches. ERASE removes a part and its wires (fixed parts stay).
     Picking a palette part switches to PLACE. The Sandbox has no tool bar and stays in PLACE.
   - **Drag and drop** (`ui/circuit/DragAndDrop.kt`) works in Hard mode and the Sandbox, whatever the tool. It uses
-    long-press, then drag, so a normal swipe still scrolls.
+    no long press on the board: press any part and drag it (a tap still selects or flips; a drag from an empty spot scrolls).
+    Palette tiles still use long-press, then drag, so the palette row can scroll.
     - Drag a palette tile onto an empty cell to place it (`Editor.placeAt`, which respects the level's part limits).
     - Drag any part to another cell to move it; its wires follow (`Editor.move`). This includes fixed parts (A, B, IN, LEDs), so the
       player can arrange the whole board; Hard mode finds them by label via `HardLevel.specFor(editor)`.
     - Drop a part off the board to remove it (`Editor.dropOff`). Fixed parts can't be removed (the ghost says "Stays on the board").
     - A `DragGhost` follows the finger ("Drop here" / "Taken" / "Drop to remove"), and the cell under it turns green or red.
     - Each screen owns one `DragState` (`rememberDragState()`), passes it to `CircuitBoard` and `ComponentPalette`, and draws
-      `DragGhost` last in a root `Box`. Positions are in root coordinates; the board publishes its cell grid via `dropTarget`.
+      `DragGhost` last in a root `Box`. Positions are in root coordinates; the board publishes its cell mapping from `BoardTouch` (see below).
     - Tested in `EditorTest` (placeAt, move keeps wires and power, taken cells, fixed parts, drop-off). On the emulator,
       `adb shell input draganddrop x1 y1 x2 y2 2500` performs a long-press drag.
-  - **Board look:** dark PCB with pad dots, gold solder pads, right-angle traces (`trace()`). Lit traces glow and carry
-    moving dashes (green, amber from IN). Transistors are circle NPN symbols whose pins follow the symbol: B left, C top, E bottom.
-    Switches are slide toggles, IN is an amber terminal block, and LEDs glow.
+  - **Board look: a 3D circuit board** (design `design/Board3D.dc.html`). A dark PCB leans back 30° (`graphicsLayer { rotationX =
+    BOARD_TILT }` around its bottom edge) on a thick front edge; `TILT_GAP` trims the empty strip the tilt leaves above it.
+    Pad dots, gold solder pads and right-angle copper traces (`trace()`, which drops points that would double back). Lit traces
+    glow and carry moving dashes (green, amber from IN). Parts are drawn as solid parts seen from above at the board's angle
+    (a top raised by `LIFT` over a darker side): slide switches, an amber IN screw terminal, a round LED whose lens glows.
+  - **Transistors** are black parts with the NPN symbol printed on top (`Transistor3D`). Their pins sit where the symbol's leads
+    point (B left, C top, E bottom; `TRANSISTOR_PINS`, `pinSpot`). **Rotate 90°** (action bar, `Editor.rotateFocused`) turns a
+    selected transistor: `PlacedPart.rotation` turns its pins and its symbol together; the wiring is unchanged and traces re-route.
+    Only transistors rotate. Tested in `EditorTest`.
+  - **Touch on the tilted board:** Compose's hit testing doesn't match the drawn perspective, so cells have no touch handling
+    of their own. A flat touch layer on top (`BoardTouch`) maps taps and drags to cells with `untilt()`, the exact
+    inverse of the drawn tilt (camera `CAMERA` × density × 72 px), and publishes the same mapping as the drag-and-drop target.
+    TalkBack still gets each cell's description and click action, but its focus outlines use the flat, untilted cell bounds.
 - **Shared truth table** (`ui/screens/TruthTable.kt`, `WantGotTable`) is used by Normal and Hard workbenches.
 - **Lessons** come from `LESSONS` in `ui/screens/OtherScreens.kt` (a headline, cards, the goal). Journey opens a level's lesson
   when it has one, otherwise the workbench. Level 2's lesson poses the problem without giving the answer away.
