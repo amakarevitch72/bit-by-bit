@@ -1,0 +1,32 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    objectVersion = 56;
+    objects = {
+        000000000000000000000001 = {isa = PBXProject; buildConfigurationList = 000000000000000000000002; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; knownRegions = (en, Base); mainGroup = 000000000000000000000003; productRefGroup = 000000000000000000000004; projectDirPath = ""; targets = (000000000000000000000005); };
+        000000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (000000000000000000000006, 000000000000000000000007); defaultConfigurationName = Release; };
+        000000000000000000000003 = {isa = PBXGroup; children = (000000000000000000000008, 000000000000000000000017, 000000000000000000000004); sourceTree = "<group>"; };
+        000000000000000000000004 = {isa = PBXGroup; children = (000000000000000000000009); name = Products; sourceTree = "<group>"; };
+        000000000000000000000005 = {isa = PBXNativeTarget; buildConfigurationList = 000000000000000000000010; buildPhases = (000000000000000000000011, 000000000000000000000012, 000000000000000000000013); name = iosApp; productName = iosApp; productReference = 000000000000000000000009; productType = "com.apple.product-type.application"; };
+        000000000000000000000006 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {SDKROOT = iphoneos; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; ONLY_ACTIVE_ARCH = YES; }; };
+        000000000000000000000007 = {isa = XCBuildConfiguration; name = Release; buildSettings = {SDKROOT = iphoneos; }; };
+        000000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iosApp/BitByBitApp.swift; sourceTree = "<group>"; };
+        000000000000000000000009 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = iosApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+        000000000000000000000010 = {isa = XCConfigurationList; buildConfigurations = (000000000000000000000014, 000000000000000000000015); defaultConfigurationName = Release; };
+        000000000000000000000011 = {
+            isa = PBXShellScriptBuildPhase;
+            alwaysOutOfDate = 1;
+            name = "Build shared Compose framework";
+            files = ();
+            shellPath = /bin/sh;
+            shellScript = "set -e\ncd \"$SRCROOT/..\"\n./gradlew :composeApp:embedAndSignAppleFrameworkForXcode\n";
+        };
+        000000000000000000000012 = {isa = PBXSourcesBuildPhase; files = (000000000000000000000016); };
+        000000000000000000000013 = {isa = PBXFrameworksBuildPhase; files = (); };
+        000000000000000000000014 = {isa = XCBuildConfiguration; name = Debug; baseConfigurationReference = 000000000000000000000017; buildSettings = {}; };
+        000000000000000000000015 = {isa = XCBuildConfiguration; name = Release; baseConfigurationReference = 000000000000000000000017; buildSettings = {}; };
+        000000000000000000000016 = {isa = PBXBuildFile; fileRef = 000000000000000000000008; };
+        000000000000000000000017 = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config.xcconfig; sourceTree = "<group>"; };
+    };
+    rootObject = 000000000000000000000001;
+}

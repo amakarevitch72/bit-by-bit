@@ -47,44 +47,44 @@ patterns of the nearest designed workbench (see SPEC §4).
 
 ## Stack
 
-**Kotlin, native Android, Jetpack Compose (Material 3, dark theme only).** Gradle Kotlin DSL with a version catalog.
+**Kotlin Multiplatform, Compose Multiplatform (Material 3, dark theme only).** Gradle Kotlin DSL with a version catalog.
 
 | Concern | Use |
 |---|---|
-| UI | Jetpack Compose. Draw the board (wires, LEDs, 7-segment display, timeline) on a `Canvas`; sockets, links and toggles are normal clickable composables placed on top of it. |
+| UI | Compose Multiplatform. Draw the board (wires, LEDs, 7-segment display, timeline) on a `Canvas`; sockets, links and toggles are normal clickable composables placed on top of it. |
 | Navigation | Navigation Compose: `journey`, `lesson/{n}`, `workbench/{n}`, `complete/{n}`, `toolbox`, `sandbox`. |
 | State | One `ViewModel` per screen exposing `StateFlow<UiState>`; the UI is a pure function of that state. |
-| Level data | Copy `docs/levels.json` into `app/src/main/assets/` and parse it with kotlinx.serialization. |
+| Level data | Read `composeApp/src/commonMain/composeResources/files/levels.json` with kotlinx.serialization. |
 | Progress save | DataStore (Preferences or Proto): finished levels, unlocked chips, the current level. Local only: no accounts, no backend. |
-| Fonts | Space Grotesk, Inter and JetBrains Mono bundled in `res/font` (all three are OFL-licensed). |
+| Fonts | Platform defaults (see Theme.kt). |
 | Timing | Pulse buttons use `delay(450)` in `viewModelScope` (no `Handler`). |
 
 Modules:
 
-- `:sim` is a **pure Kotlin/JVM module** with no Android dependencies. It holds gate functions, chip evaluation,
+- `:sim` is a **Kotlin Multiplatform library** with no Android dependencies. It holds gate functions, chip evaluation,
   null-propagation, feedback settling (max 8 passes, then mark it oscillating), the 8-bit ALU, and the test runners.
   Port the logic from each mockup's `renderVals()` and its helper methods (`gate`, `chip`, `sim`, `settle`, `runAll`, `runTest`, `alu`).
   Represent a signal as `Boolean?`, where `null` = unpowered.
-- `:app` holds the Compose UI, ViewModels and persistence, and depends on `:sim`.
+- `:composeApp` holds the Compose UI, ViewModels and persistence, and depends on `:sim`.
+
+- `:androidApp` hosts Android. The desktop entry point and iOS framework live in `:composeApp`. SwiftUI lives in iosApp.
 
 ## Commands
 
-```
-./gradlew :sim:test              # simulation unit tests (fast, no Android)
-./gradlew :app:assembleDebug     # APK → app/build/outputs/apk/debug/app-debug.apk
-./gradlew :app:installDebug      # install on a connected device/emulator
-```
+See README.md for JDK and platform setup.
 
-Toolchain as scaffolded: Gradle 9.9.1 (wrapper), AGP 9.5.1 with built-in Kotlin, Kotlin 2.4.21, Compose BOM 2026.09.00,
-compileSdk/targetSdk 37, minSdk 26, Java 17 bytecode (it builds with the local JDK 25). `local.properties` points at the
-Android SDK and is gitignored.
+```
+./gradlew :composeApp:run
+./gradlew :sim:jvmTest :composeApp:desktopTest
+./gradlew :androidApp:assembleDebug
+```
 
 ## Current state
 
 - `:sim` is done for the designed levels: `TransistorPairBoard` (Levels 1–2), `HalfAdderBoard`, `FullAdderBoard`, `Adder4Board`,
   `SubtractorBoard`, `SrLatchBoard`, `Alu8` + `CalculatorState` + `SevenSegment`, and `Circuit` for the Sandbox.
-  Tests are in `sim/src/test/` and all pass.
-- `:app` has: the theme (`ui/theme/Theme.kt`, tokens as `Bb.*`), navigation (`ui/AppNav.kt`), level loading (`data/LevelRepository.kt`),
+  Tests are in `sim/src/commonTest/` and all pass.
+- `:composeApp` has: the theme (`ui/theme/Theme.kt`, tokens as `Bb.*`), navigation (`ui/AppNav.kt`), level loading (`data/LevelRepository.kt`),
   progress saving (`data/ProgressStore.kt`), Journey, Toolbox, Complete, Lesson and Sandbox.
 - **Levels 1 and 2 share one screen**, `TransistorWorkbench` (`ui/screens/TransistorWorkbench.kt`). A level is just a
   `TransistorLevel` config in `TRANSISTOR_LEVELS`: its title, goal, target truth table, and `fixedWiring`.
@@ -121,7 +121,7 @@ Android SDK and is gitignored.
   - To add Hard mode to a level, add a `HardLevel` to `HARD_LEVELS`: title, goal, `palette` (id → count), `required`
     (kind → count, optional), `outputs` (label + cell, in analyzer order), `hasPower`, `target` (inputs → list of LED values).
 - **Shared circuit editor.** `ui/circuit/CircuitEditor.kt` holds the state and pure logic (`EditorState`, `Editor.*`, `BoardTool`),
-  unit-tested in `app/src/test/.../EditorTest.kt`. `ui/circuit/CircuitBoard.kt` holds the UI (`CircuitBoard`, `BoardToolBar`,
+  unit-tested in `composeApp/src/commonTest/.../EditorTest.kt`. `ui/circuit/CircuitBoard.kt` holds the UI (`CircuitBoard`, `BoardToolBar`,
   `EditorActionBar`), and `ui/circuit/LogicAnalyzer.kt` the analyzer. The Sandbox and Hard mode both use them, so they can't drift apart.
   - **Tools:** in PLACE, tap an empty cell to drop the picked part, tap a part to select it, tap a switch to flip it. In WIRE,
     tap the part a wire starts from (switches don't flip), then the target, then pick the input if there are several.
@@ -165,7 +165,7 @@ Android SDK and is gitignored.
   Carry sockets, chip tray (XOR/AND/OR/NAND; tap a chip, then a socket; tap a filled socket to empty it), A/B inputs, a "C S"
   result box and the want/got table ("A B → C S"). Starts with XOR in Sum and Carry empty. Level 6 also has a lesson.
 - **Level gating:** a level unlocks only after every level before it is complete (`currentLevel` in `ProgressStore.kt`); locked chapters stay folded.
-  For testing, set `DEV_OPEN_ALL_LEVELS` in `JourneyScreen.kt` to `BuildConfig.DEBUG && true` to open any level ("Open (debug)"); it is off by default and never applies to release builds.
+  For testing, set `OPEN_ALL_LEVELS` in Android `MainActivity.kt` to `true` to open any level ("Open (debug)"); it is off by default and never applies to release builds.
 - **Chapters 1 and 2 are fully playable (Levels 1–9).** Every level has a lesson in `LESSONS`. Routing is in `WorkbenchScreen.kt`:
   - **Level 3 (NOT)**, `NotWorkbench.kt`, sim `InverterBoard`: +5V → resistor → node → transistor (base A) → ground. The player chooses
     where the LED goes: "After the emitter" (copies A, wrong) or "Above the transistor" (on the node, so NOT A). Normal only: the boolean
@@ -185,7 +185,7 @@ Android SDK and is gitignored.
 
 ## How to build (remaining work)
 
-1. (Done) Scaffold the two modules. Theme colors and type come from `docs/design-tokens.json`.
+1. (Done) Scaffold the modules. Theme colors and type come from `docs/design-tokens.json`.
 2. **For every new level, extend `:sim` and its JUnit tests first.** Every level's `solution` in `levels.json` must pass its own test,
    every `alsoAccepted` answer must pass, and the `start` state must fail.
 3. **Make levels data-driven.** One generic `WorkbenchScreen` reads a level definition. Write a level-specific

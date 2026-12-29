@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "bit-by-bit"
-include(":sim", ":app")
+include(":sim", ":composeApp", ":androidApp")
